@@ -493,59 +493,305 @@ Express runs them **left to right**. If a middleware does not call `next()`, the
 
 ## 9. API endpoints
 
-| Method | URL | Auth needed | Role | Description |
-|---|---|---|---|---|
-| POST | `/auth/register` | No | none | Create account (role = `user`) |
-| POST | `/auth/login` | No | none | Returns a JWT |
-| GET | `/users/me` | Yes | any | Current user's profile |
-| GET | `/users` | Yes | `admin` | List all users |
-| DELETE | `/users/:id` | Yes | `admin` | Delete a user |
+Base URL (local): `http://localhost:3000`
+
+| # | Method | URL | Token needed? | Role | Meaning (one line) |
+|---|---|---|---|---|---|
+| 1 | POST | `/auth/register` | No | none | Create a new account |
+| 2 | POST | `/auth/login` | No | none | Prove who I am, get a token |
+| 3 | GET | `/users/me` | Yes | any logged-in user | Show my own profile |
+| 4 | GET | `/users` | Yes | `admin` | List every user |
+| 5 | DELETE | `/users/:id` | Yes | `admin` | Delete one user by id |
+
+How to remember the groups:
+
+- `/auth/...` = **public** doors (no token, because you don't have one yet)
+- `/users/...` = **protected** doors (token required, `verifyToken` runs in `index.js`)
+- `checkRole("admin")` = an extra lock on specific routes
 
 ---
 
 ## 10. Testing with Thunder Client / Postman
 
-**1. Register**
+### 10.0 Thunder Client basics (read once)
+
+A request in Thunder Client has these tabs:
+
+| Tab | What it is | When I use it |
+|---|---|---|
+| **Method + URL bar** | `GET`, `POST`, `DELETE` + the address | Always |
+| **Query** | `?key=value` parameters | Not used in this project |
+| **Headers** | Extra info sent with the request | Rarely (Bearer goes in Auth tab) |
+| **Auth** | Sends the token for me | Protected routes: **Auth -> Bearer** |
+| **Body** | Data sent to the server (JSON) | `POST` requests: **Body -> JSON** |
+| **Tests / Pre Run** | Automation | Optional (see 10.7) |
+
+Golden rules:
+
+1. **Method must match the route.** A route made with `router.post` only answers `POST`. Wrong method gives `404 Cannot GET/POST ...`.
+2. **The server must be running** (`npm run dev`) and you must see `Server running on http://localhost:3000`.
+3. **Body -> JSON** needs valid JSON: double quotes `"` only, no comma after the last field.
+4. **Restart the server after changing code or `.env`** (nodemon does it for code automatically).
+
+Suggested order to test (each step needs the previous one):
 
 ```
-POST http://localhost:3000/auth/register
-Headers: Content-Type: application/json
-Body (JSON):
+1. Register  ->  2. Login (copy token)  ->  3. /users/me  ->  4. /users (403)
+   ->  5. make admin in DB  ->  6. Login again  ->  7. /users (200)  ->  8. DELETE
+```
+
+---
+
+### 10.1 API 1: Register  `POST /auth/register`
+
+**Meaning:** creates a new account. The password is hashed with bcrypt and only the hash is saved. The new user always gets the role `user`.
+
+**Token needed:** No.
+
+**Thunder Client setup**
+
+1. Method: `POST`
+2. URL: `http://localhost:3000/auth/register`
+3. Go to **Body -> JSON** and paste:
+
+```json
 {
   "username": "rita",
   "password": "StrongPass123!"
 }
 ```
 
-Expected: `201 {"message":"Account created"}`
+4. Click **Send**.
 
-**2. Login**
+**Success: `201 Created`**
 
-```
-POST http://localhost:3000/auth/login
-Body (JSON): { "username": "rita", "password": "StrongPass123!" }
-```
-
-Expected: `200 { "message": "Login successful", "token": "eyJhbGciOi..." }`. Copy the token.
-
-**3. Call a protected route**
-
-```
-GET http://localhost:3000/users/me
-Headers: Authorization: Bearer eyJhbGciOi...
+```json
+{ "message": "Account created" }
 ```
 
-(Thunder Client also has **Auth tab -> Bearer** where you paste only the token.)
+Then check in MySQL Workbench: `SELECT * FROM users;` You must see a long `password_hash` starting with `$2b$10$`, **not** the real password.
 
-**4. Test authorization**
+**Possible errors and what they mean**
 
-- With a `user` token, call `GET /users` -> `403 Access denied`.
-- In the DB: `UPDATE users SET role='admin' WHERE username='rita';`
-- **Log in again** (the old token still says `user`) and call `GET /users` -> `200`.
+| Status | Response | Meaning | Fix |
+|---|---|---|---|
+| 400 | `username and password are required` | A field is missing or empty | Send both fields |
+| 400 | `password must be at least 8 characters` | Password too short | Use 8+ characters |
+| 409 | `Username already exists` | `UNIQUE` rule on username was hit | Use another username |
+| 404 | `Cannot POST /auth/register` | Wrong URL or method | Check spelling and that it's `POST` |
+| 500 | `Server error` | Crash (DB down, wrong table/column) | Read the terminal error |
+
+---
+
+### 10.2 API 2: Login  `POST /auth/login`
+
+**Meaning:** checks the username and password. If correct, the server creates a **JWT token** (a signed ticket containing `id`, `username`, `role`) valid for 1 hour. I must send this token on every protected request.
+
+**Token needed:** No (this is where I get it).
+
+**Thunder Client setup**
+
+1. Method: `POST`
+2. URL: `http://localhost:3000/auth/login`
+3. **Body -> JSON**:
+
+```json
+{
+  "username": "rita",
+  "password": "StrongPass123!"
+}
+```
+
+4. Click **Send**.
+
+**Success: `200 OK`**
+
+```json
+{
+  "message": "Login successful",
+  "token": "eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJpZCI6MS..."
+}
+```
+
+**Copy only the token value** (without the quotes). The token has 3 parts separated by dots: `header.payload.signature`. Paste it at jwt.io to see what's inside (id, username, role, iat, exp).
+
+**Possible errors and what they mean**
+
+| Status | Response | Meaning | Fix |
+|---|---|---|---|
+| 400 | `username and password are required` | Missing field | Send both |
+| 401 | `Wrong username or password` | User doesn't exist **or** password is wrong (same message on purpose) | Check spelling, register first |
+| 500 | `secretOrPrivateKey must have a value` | `JWT_SECRET_KEY` not loaded | `dotenv.config()` first line + restart |
+| 500 | `Server error` | DB problem | Read the terminal |
+
+> The headers `gfg_token_header_key` or any custom token header are **not** needed here. Login is public.
+
+---
+
+### 10.3 API 3: My profile  `GET /users/me`
+
+**Meaning:** returns the data of the user who owns the token. The server finds who I am from `req.user.id` (decoded from the token), so I never send my id.
+
+**Token needed:** Yes. **Role:** any logged-in user.
+
+**Thunder Client setup**
+
+1. Method: `GET`
+2. URL: `http://localhost:3000/users/me`
+3. Go to **Auth -> Bearer** and paste the token (just the token, no word `Bearer`, no quotes).
+   - Alternative: **Headers** tab, name `Authorization`, value `Bearer <token>` (here the word `Bearer` + a space **is** required).
+4. No body. Click **Send**.
+
+**Success: `200 OK`**
+
+```json
+{
+  "id": 1,
+  "username": "rita",
+  "role": "user",
+  "created_at": "2026-12-12T10:30:00.000Z"
+}
+```
+
+**Possible errors and what they mean**
+
+| Status | Response | Meaning | Fix |
+|---|---|---|---|
+| 401 | `No token provided` | No `Authorization` header, or it doesn't start with `Bearer ` | Fill the Auth tab |
+| 401 | `Invalid or expired token` | Token is fake, edited, expired (after 1h), or signed with a different secret | Log in again for a new token |
+| 404 | `User not found` | Token is valid but the user was deleted | Register again |
+| 404 | `Cannot GET /user/me` | Typo: it's `/users` (with **s**) | Fix the URL |
+
+---
+
+### 10.4 API 4: List all users  `GET /users`  (admin only)
+
+**Meaning:** returns every user (never the password hash). Only admins may call it. This is the route that tests **authorization**.
+
+**Token needed:** Yes. **Role:** `admin`.
+
+**Thunder Client setup**
+
+1. Method: `GET`
+2. URL: `http://localhost:3000/users`
+3. **Auth -> Bearer** with the token.
+4. Click **Send**.
+
+**Two results to test**
+
+**A) With a normal user token: `403 Forbidden`**
+
+```json
+{ "message": "Access denied" }
+```
+
+Meaning: the server knows who I am (token is valid) but my role is `user`, not `admin`.
+
+**B) With an admin token: `200 OK`**
+
+```json
+[
+  { "id": 1, "username": "rita", "role": "admin", "created_at": "..." },
+  { "id": 2, "username": "sara", "role": "user",  "created_at": "..." }
+]
+```
+
+**How to become admin for testing** (run in MySQL Workbench):
+
+```sql
+UPDATE users SET role = 'admin' WHERE username = 'rita';
+```
+
+Then **log in again** (API 2) and use the **new** token. The old token still says `user` because the role is stored inside the token.
+
+**Possible errors and what they mean**
+
+| Status | Meaning | Fix |
+|---|---|---|
+| 401 | No token or bad/expired token | Fill Auth tab / log in again |
+| 403 | Token is valid but role is not `admin` | Promote in DB, then log in again |
+| 200 but role still `user` in token | Using the old token | Log in again |
+
+---
+
+### 10.5 API 5: Delete a user  `DELETE /users/:id`  (admin only)
+
+**Meaning:** deletes the user whose id is in the URL. `:id` is a **URL parameter**; replace it with a number. Read in code as `req.params.id`.
+
+**Token needed:** Yes. **Role:** `admin`.
+
+**Thunder Client setup**
+
+1. Method: `DELETE`
+2. URL: `http://localhost:3000/users/2` (deletes the user with id 2)
+3. **Auth -> Bearer** with the **admin** token.
+4. No body. Click **Send**.
+
+**Success: `200 OK`**
+
+```json
+{ "message": "User deleted" }
+```
+
+**Possible errors and what they mean**
+
+| Status | Response | Meaning |
+|---|---|---|
+| 401 | `No token provided` / `Invalid or expired token` | Authentication failed |
+| 403 | `Access denied` | Not an admin |
+| 404 | `User not found` | No user has that id (`affectedRows` was 0) |
+
+> Tip: first call `GET /users` to see the real ids, then delete one. Don't delete yourself while testing.
+
+---
+
+### 10.6 Full test scenario (copy this order)
+
+| Step | Request | Expected |
+|---|---|---|
+| 1 | `POST /auth/register` (rita) | 201 |
+| 2 | `POST /auth/register` (rita again) | 409 |
+| 3 | `POST /auth/register` with empty body `{}` | 400 |
+| 4 | `POST /auth/login` wrong password | 401 |
+| 5 | `POST /auth/login` correct | 200 + token |
+| 6 | `GET /users/me` with **no** token | 401 |
+| 7 | `GET /users/me` with a **changed** token (edit a few characters) | 401 |
+| 8 | `GET /users/me` with correct token | 200 |
+| 9 | `GET /users` with a `user` token | 403 |
+| 10 | SQL: promote to admin, then `POST /auth/login` again | new token |
+| 11 | `GET /users` with the admin token | 200 + list |
+| 12 | `DELETE /users/<id>` with the admin token | 200 |
+| 13 | `DELETE /users/9999` | 404 |
+
+If all 13 behave as expected, authentication and authorization both work.
+
+---
+
+### 10.7 Optional: save the token automatically (Thunder Client)
+
+Copying the token each time is slow. Thunder Client can store it in a variable:
+
+1. Create an **Environment** (Thunder Client sidebar -> Env) with a variable `baseUrl` = `http://localhost:3000`, and an empty `token`.
+2. In the **Login** request, open the **Tests** tab -> **Set Env Variable** -> from `json.token` to `token`.
+3. In every protected request, use `{{baseUrl}}/users/me` as the URL and `{{token}}` in **Auth -> Bearer**.
+
+Now after each login the token updates by itself.
+
+---
+
+### 10.8 Quick reference: 401 vs 403 vs 404
+
+| Status | The server is saying | Look at |
+|---|---|---|
+| **401** | "I don't know who you are" | Token missing, wrong, or expired |
+| **403** | "I know who you are, but you're not allowed" | Role |
+| **404** | "This route/record doesn't exist" | URL spelling, HTTP method, id |
+| **400** | "Your input is wrong" | Body JSON |
+| **500** | "My code or database crashed" | Terminal error message |
 
 **Test checklist**
 
-- [ ] Register works
+- [ ] Register works (201)
 - [ ] Duplicate username gives 409
 - [ ] DB shows a hash, not the password
 - [ ] Wrong password gives 401
@@ -553,6 +799,7 @@ Headers: Authorization: Bearer eyJhbGciOi...
 - [ ] Fake/edited token gives 401
 - [ ] Normal user on admin route gives 403
 - [ ] Admin on admin route gives 200
+- [ ] Delete works and unknown id gives 404
 
 ---
 
