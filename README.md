@@ -1,247 +1,297 @@
-# Users Mini Task: Node.js + Express + MySQL + bcrypt
+# Node.js Authentication & Authorization Reference
 
-A small REST API that **registers users with a hashed password** and **logs them in**.
-Use this file as a recipe for any new Node.js + MySQL project.
+**Express + MySQL + bcrypt + JWT + Role-Based Access Control (RBAC)**
 
-**Stack:** Node.js, Express, MySQL (mysql2), bcrypt, dotenv.
-**Tested with:** Thunder Client (VS Code extension).
+A small, complete project that I use as a **copy-and-adapt reference** for every future project that needs:
 
----
+- User **registration** with hashed passwords (bcrypt)
+- User **login** that returns a signed token (JWT)
+- **Authentication** middleware (who are you?)
+- **Authorization** middleware (what are you allowed to do?)
 
-## Table of contents
-
-1. [What the project does](#1-what-the-project-does)
-2. [Folder structure](#2-folder-structure)
-3. [What each file holds](#3-what-each-file-holds)
-4. [How the files are connected](#4-how-the-files-are-connected)
-5. [Create the project step by step](#5-create-the-project-step-by-step)
-6. [The code, with the meaning of every part](#6-the-code-with-the-meaning-of-every-part)
-7. [Test it](#7-test-it)
-8. [Commands and what they mean](#8-commands-and-what-they-mean)
-9. [Errors we faced and the fixes](#9-errors-we-faced-and-the-fixes)
-10. [Push to GitHub](#10-push-to-github)
-11. [Template for your next project](#11-template-for-your-next-project)
-12. [Test yourself](#12-test-yourself)
+If I understand this README, I can build any login/roles task without asking for help.
 
 ---
 
-## 1. What the project does
+## Table of Contents
 
-| Route | What it does |
-|---|---|
-| `POST /auth/register` | takes `username` + `password`, hashes the password, saves it |
-| `POST /auth/login` | finds the user, compares the password, answers success or 401 |
-| `GET /users` | returns all users **without** the password hash |
-
-The password is **never** saved as plain text. bcrypt turns `123456` into a scrambled hash like `$2b$10$D6OTGQ...`, and only the hash is stored.
-
----
-
-## 2. Folder structure
-
-```
-User-Mini_task/              <- root folder: run every command from here
-├── .env                     <- secrets (DB password). NEVER push to GitHub
-├── .env.example             <- same names as .env but fake values (safe to push)
-├── .gitignore               <- files git must ignore
-├── package.json             <- project info + list of libraries (made by npm)
-├── package-lock.json        <- exact library versions (made by npm)
-├── node_modules/            <- downloaded libraries. Never edit, never push
-├── db.js                    <- the database connection
-├── index.js                 <- the main file: starts the server
-└── routes/                  <- one file per group of APIs
-    ├── auth.js              <- register + login
-    └── users.js             <- list users
-```
-
-Why split into files? Each file has **one job**, so the project stays easy to read when it grows.
+1. [The big picture](#1-the-big-picture)
+2. [Key concepts](#2-key-concepts)
+3. [Tech stack and why each library exists](#3-tech-stack-and-why-each-library-exists)
+4. [Project structure](#4-project-structure)
+5. [Start a project from zero](#5-start-a-project-from-zero)
+6. [Environment variables (.env)](#6-environment-variables-env)
+7. [Database schema](#7-database-schema)
+8. [The code, file by file](#8-the-code-file-by-file)
+9. [API endpoints](#9-api-endpoints)
+10. [Testing with Thunder Client / Postman](#10-testing-with-thunder-client--postman)
+11. [Request lifecycle (what happens on each request)](#11-request-lifecycle)
+12. [HTTP status codes cheat sheet](#12-http-status-codes-cheat-sheet)
+13. [Common errors and fixes](#13-common-errors-and-fixes)
+14. [Security checklist](#14-security-checklist)
+15. [Recipe: build a NEW task with this pattern](#15-recipe-build-a-new-task-with-this-pattern)
+16. [Next steps](#16-next-steps)
 
 ---
 
-## 3. What each file holds
+## 1. The big picture
 
-| File | Job | Starts with | Ends with |
-|---|---|---|---|
-| `.env` | stores DB settings | | |
-| `.gitignore` | lists files git ignores | | |
-| `db.js` | creates the DB connection | `require("dotenv").config()` | `module.exports = db;` |
-| `routes/auth.js` | register + login routes | `express.Router()` | `module.exports = router;` |
-| `routes/users.js` | list users route | `express.Router()` | `module.exports = router;` |
-| `index.js` | creates the app, plugs the routes, starts the server | `require("express")` | `app.listen(...)` |
+```
+REGISTER                         LOGIN                              PROTECTED ROUTE
+--------                         -----                              ---------------
+client                           client                             client
+  | username + password            | username + password              | Authorization: Bearer <token>
+  v                                v                                  v
+server hashes password           server finds user by username      verifyToken  -> is the token valid?
+(bcrypt.hash)                    bcrypt.compare(password, hash)       |  yes: req.user = { id, username, role }
+  |                                |  match: jwt.sign({...})          v
+  v                                v                                checkRole("admin") -> is the role allowed?
+saves hash in DB                 sends token to client                |  yes: run the route
+(never the real password)        (client stores it)                   v
+                                                                    response
+```
 
-> Rule: a **route file** always ends with `module.exports = router;`.
-> **Only `index.js`** has `app.listen(...)` and `express.json()`.
+One sentence: **bcrypt protects passwords in the database, JWT proves who you are on each request, and role middleware decides what you can do.**
 
 ---
 
-## 4. How the files are connected
+## 2. Key concepts
 
-There are only **3 connections**:
-
-```
-1)  .env  ------------------->  db.js
-    (dotenv reads the file)     (process.env.DB_HOST, ...)
-
-2)  db.js  ------------------>  routes/auth.js, routes/users.js
-    module.exports = db;        const db = require("../db");
-
-3)  routes/auth.js ----------->  index.js
-    module.exports = router;    app.use("/auth", require("./routes/auth"));
-```
-
-### Path of one request
-
-```
-Thunder Client:  POST http://localhost:3000/auth/register
-        |
-        v
-index.js        app.use("/auth", ...)         sees "/auth", sends it to auth.js
-        |
-        v
-routes/auth.js  router.post("/register")      "/auth" + "/register" = full URL
-        |  bcrypt.hash(password)               scrambles the password
-        v
-db.js  -->  MySQL (database bcrypt_lab, table users)
-        |
-        v
-res.status(201).json({ message: "Account created" })   goes back to Thunder Client
-```
-
-### The URL rule
-
-| In `index.js` | In the route file | Full URL |
+| Concept | Meaning | In this project |
 |---|---|---|
-| `app.use("/auth", ...)` | `router.post("/register")` | `POST /auth/register` |
-| `app.use("/auth", ...)` | `router.post("/login")` | `POST /auth/login` |
-| `app.use("/users", ...)` | `router.get("/")` | `GET /users` |
+| **Authentication** | Proving *who you are* | `/auth/login` + `verifyToken` |
+| **Authorization** | Deciding *what you may do* | `checkRole(...)` |
+| **Hashing** | One-way scrambling. You can never turn it back into the password | `bcrypt.hash` |
+| **Encryption** | Two-way scrambling (can be decrypted with a key) | not used for passwords |
+| **Salt** | Random data added before hashing so identical passwords give different hashes | bcrypt does it automatically |
+| **Salt rounds (cost)** | How slow/expensive hashing is. Higher = safer but slower | `saltRounds = 10` |
+| **JWT** | A signed token: `header.payload.signature` | `jwt.sign` / `jwt.verify` |
+| **Bearer token** | The way the client sends the JWT in a header | `Authorization: Bearer <token>` |
+| **Middleware** | A function that runs *before* the route: `(req, res, next)` | `verifyToken`, `checkRole` |
+| **RBAC** | Role-Based Access Control: permissions depend on the user's role | `role` column: `user` / `admin` |
 
-Inside a route file you write only the **end** of the URL. `index.js` adds the beginning.
+### Important facts about JWT
+
+- The payload is **only encoded (Base64), not encrypted**. Anyone can read it (try pasting a token at jwt.io). **Never put passwords or secrets in it.**
+- The **signature** is what makes it trustworthy: if someone changes the payload, the signature no longer matches and `jwt.verify` throws an error.
+- The token is signed with `JWT_SECRET_KEY`. If this secret leaks, anyone can forge tokens, even admin ones.
+- `expiresIn: "1h"` makes the token invalid after one hour.
+- The role is stored **inside the token**, so if you change a user's role in the DB, the old token keeps the old role until it expires.
+
+### bcrypt facts
+
+- `bcrypt.hash(password, saltRounds)` returns a string like `$2b$10$N9qo8uLOickgx2ZMRZoMye...` (always about 60 characters).
+- `bcrypt.compare(plainPassword, storedHash)` returns `true` or `false`.
+- You **cannot** compare with `===` because each hash has a different random salt.
+- Store the hash in a `VARCHAR(255)` column.
 
 ---
 
-## 5. Create the project step by step
+## 3. Tech stack and why each library exists
 
-### Step 1: Database (MySQL Workbench)
+| Library | Install | Why |
+|---|---|---|
+| `express` | `npm i express` | Web framework: routes, middleware, JSON |
+| `mysql2` | `npm i mysql2` | MySQL driver with `async/await` (`mysql2/promise`) |
+| `bcrypt` | `npm i bcrypt` | Hash and compare passwords |
+| `jsonwebtoken` | `npm i jsonwebtoken` | Create and verify JWTs |
+| `dotenv` | `npm i dotenv` | Load `.env` into `process.env` |
+| `nodemon` (dev) | `npm i -D nodemon` | Auto-restart server on file changes |
 
-```sql
-CREATE DATABASE bcrypt_lab;
-USE bcrypt_lab;
-
-CREATE TABLE users (
-  id INT AUTO_INCREMENT PRIMARY KEY,
-  username VARCHAR(50) NOT NULL UNIQUE,
-  password_hash VARCHAR(100) NOT NULL,
-  created_at DATETIME DEFAULT CURRENT_TIMESTAMP
-);
-```
-
-| Column | Meaning |
-|---|---|
-| `id` | unique number, MySQL fills it automatically (`AUTO_INCREMENT`) |
-| `username` | the login name. `UNIQUE` = no two users can have the same one. `NOT NULL` = required |
-| `password_hash` | the bcrypt hash (60 characters, so 100 is enough) |
-| `created_at` | filled automatically with the current time |
-
-### Step 2: Create the folder and install libraries
-
-Open the folder in VS Code, open the terminal (PowerShell) **inside that folder**, then:
+One command:
 
 ```bash
+npm i express mysql2 bcrypt jsonwebtoken dotenv
+npm i -D nodemon
+```
+
+---
+
+## 4. Project structure
+
+```
+project/
+├── .env                  # secrets (NEVER commit)
+├── .env.example          # same keys, fake values (commit this)
+├── .gitignore            # must contain .env and node_modules
+├── package.json
+├── db.js                 # MySQL connection pool
+├── index.js              # app entry: middleware + route mounting
+├── routes/
+│   ├── auth.js           # register + login
+│   └── users.js          # protected user routes
+└── middleware/
+    ├── verifyToken.js    # authentication
+    └── checkRole.js      # authorization
+```
+
+> **File names must match your `require()` paths exactly.** `require("./routes/users")` needs `routes/users.js`, not `user.js`. On Windows this is the #1 reason for "Cannot find module".
+
+---
+
+## 5. Start a project from zero
+
+```bash
+mkdir my-auth-project
+cd my-auth-project
 npm init -y
-npm install express mysql2 dotenv bcrypt
+npm i express mysql2 bcrypt jsonwebtoken dotenv
+npm i -D nodemon
 ```
 
-### Step 3: Create the files
+Add scripts to `package.json`:
 
-Create them in this order. The root files first, then `routes/`.
-
-```
-.gitignore      (do this BEFORE the first git add)
-.env
-.env.example
-db.js
-routes/auth.js
-routes/users.js
-index.js
+```json
+"scripts": {
+  "start": "node index.js",
+  "dev": "nodemon index.js"
+}
 ```
 
-Copy the code from section 6 into each one and press **Ctrl + S** on each file.
+Create `.gitignore`:
 
-### Step 4: Run
-
-```bash
-node index.js
-```
-Expected output:
-```
-injected env (5) from .env
-Server running on http://localhost:3000
-```
-Leave this terminal open. Restart the server (`Ctrl + C`, then `node index.js`) after **every** code change.
-
-### Step 5: Test with Thunder Client (section 7)
-
----
-
-## 6. The code, with the meaning of every part
-
-### `.gitignore`
 ```
 node_modules
 .env
 ```
-Git will never upload these two. `node_modules` is huge and can be recreated with `npm install`. `.env` holds secrets.
 
-### `.env`
+Run:
+
+```bash
+npm run dev
 ```
+
+---
+
+## 6. Environment variables (.env)
+
+`.env` (real values, **never on GitHub**):
+
+```env
+PORT=3000
 DB_HOST=localhost
 DB_USER=root
-DB_PASSWORD=your_mysql_password
-DB_NAME=bcrypt_lab
+DB_PASSWORD=your_real_db_password
+DB_NAME=auth_db
+JWT_SECRET_KEY=put_a_long_random_string_here
+JWT_EXPIRES_IN=1h
 ```
-No spaces around `=`, no quotes. It must be in the **root** folder, the same folder where you run `node index.js`.
 
-### `.env.example` (safe to push, shows others what to create)
-```
+`.env.example` (fake values, **this one goes on GitHub**):
+
+```env
+PORT=3000
 DB_HOST=localhost
 DB_USER=root
-DB_PASSWORD=your_password_here
-DB_NAME=bcrypt_lab
+DB_PASSWORD=change_me
+DB_NAME=auth_db
+JWT_SECRET_KEY=change_me
+JWT_EXPIRES_IN=1h
 ```
 
-### `db.js`
-```js
-require("dotenv").config();               // read .env and fill process.env
-const mysql = require("mysql2/promise");  // library that talks to MySQL
+Generate a strong secret (run in the terminal):
 
-const db = mysql.createPool({             // a pool = a group of ready connections
+```bash
+node -e "console.log(require('crypto').randomBytes(64).toString('hex'))"
+```
+
+Rules:
+
+- `require("dotenv").config()` must run **before** anything reads `process.env`. Put it on the first line of `index.js`.
+- No quotes needed, no spaces are required around `=`.
+- After editing `.env`, **restart the server**.
+
+---
+
+## 7. Database schema
+
+Run in MySQL Workbench:
+
+```sql
+CREATE DATABASE IF NOT EXISTS auth_db;
+USE auth_db;
+
+CREATE TABLE users (
+  id            INT AUTO_INCREMENT PRIMARY KEY,
+  username      VARCHAR(50)  NOT NULL UNIQUE,
+  password_hash VARCHAR(255) NOT NULL,
+  role          ENUM('user', 'admin') NOT NULL DEFAULT 'user',
+  created_at    TIMESTAMP DEFAULT CURRENT_TIMESTAMP
+);
+```
+
+Why each part matters:
+
+- `UNIQUE` on `username` is what triggers `ER_DUP_ENTRY` (used to return 409).
+- `password_hash VARCHAR(255)` leaves room for the bcrypt hash.
+- `role` with `DEFAULT 'user'` means everyone who registers is a normal user.
+
+Make someone an admin (do it manually in the database, **never** through the public register route):
+
+```sql
+UPDATE users SET role = 'admin' WHERE username = 'rita';
+```
+
+---
+
+## 8. The code, file by file
+
+### `db.js` (connection pool)
+
+```javascript
+const mysql = require("mysql2/promise");
+
+const pool = mysql.createPool({
   host: process.env.DB_HOST,
   user: process.env.DB_USER,
   password: process.env.DB_PASSWORD,
   database: process.env.DB_NAME,
+  waitForConnections: true,
+  connectionLimit: 10,
 });
 
-module.exports = db;                      // share it with other files
+module.exports = pool;
 ```
 
-### `index.js`
-```js
+- `mysql2/promise` lets you use `await db.query(...)`.
+- `const [rows] = await db.query(...)` : the result is `[rows, fields]`, so we destructure the first item.
+- `?` placeholders are **parameterized queries**. They stop SQL injection. **Never** build SQL with string concatenation or template literals.
+
+---
+
+### `index.js` (entry point)
+
+```javascript
+require("dotenv").config(); // 1) load .env FIRST
+
 const express = require("express");
+const app = express();
 
-const app = express();                    // create the app
-app.use(express.json());                  // lets the server read JSON bodies (req.body)
+app.use(express.json()); // 2) lets req.body read JSON
 
-app.use("/auth", require("./routes/auth"));    // URLs starting with /auth -> auth.js
-app.use("/users", require("./routes/users"));  // URLs starting with /users -> users.js
+const verifyToken = require("./middleware/verifyToken");
 
-app.listen(3000, () => console.log("Server running on http://localhost:3000"));
+// Public routes (no token needed)
+app.use("/auth", require("./routes/auth"));
+
+// Protected routes (token required for everything under /users)
+app.use("/users", verifyToken, require("./routes/users"));
+
+const PORT = process.env.PORT || 3000;
+app.listen(PORT, () => console.log(`Server running on http://localhost:${PORT}`));
 ```
 
-### `routes/auth.js`
-```js
+Order matters in Express: `express.json()` must come **before** the routes, otherwise `req.body` is `undefined`.
+
+---
+
+### `routes/auth.js` (register + login)
+
+```javascript
 const express = require("express");
 const router = express.Router();
 const bcrypt = require("bcrypt");
+const jwt = require("jsonwebtoken");
 const db = require("../db");
 
 const saltRounds = 10;
@@ -249,15 +299,19 @@ const saltRounds = 10;
 // POST /auth/register
 router.post("/register", async (req, res) => {
   try {
-    const username = req.body.username;
-    const password = req.body.password;
+    const { username, password } = req.body;
 
     if (!username || !password) {
       return res.status(400).json({ message: "username and password are required" });
     }
+    if (password.length < 8) {
+      return res.status(400).json({ message: "password must be at least 8 characters" });
+    }
 
+    // Turn the plain password into a hash (never store the real password)
     const hash = await bcrypt.hash(password, saltRounds);
 
+    // Role is NOT taken from req.body. The DB default ('user') is used.
     await db.query(
       "INSERT INTO users (username, password_hash) VALUES (?, ?)",
       [username, hash]
@@ -268,335 +322,409 @@ router.post("/register", async (req, res) => {
     if (error.code === "ER_DUP_ENTRY") {
       return res.status(409).json({ message: "Username already exists" });
     }
-    res.status(500).json({ error: error.message });
+    console.error(error);
+    res.status(500).json({ message: "Server error" });
   }
 });
 
 // POST /auth/login
 router.post("/login", async (req, res) => {
   try {
-    const username = req.body.username;
-    const password = req.body.password;
+    const { username, password } = req.body;
 
-    const [rows] = await db.query(
-      "SELECT * FROM users WHERE username = ?",
-      [username]
-    );
+    if (!username || !password) {
+      return res.status(400).json({ message: "username and password are required" });
+    }
 
+    const [rows] = await db.query("SELECT * FROM users WHERE username = ?", [username]);
+
+    // Same message for "no user" and "wrong password" so attackers can't tell which one failed
     if (rows.length === 0) {
       return res.status(401).json({ message: "Wrong username or password" });
     }
 
-    const isMatch = await bcrypt.compare(password, rows[0].password_hash);
+    const user = rows[0];
+    const isMatch = await bcrypt.compare(password, user.password_hash);
 
     if (!isMatch) {
       return res.status(401).json({ message: "Wrong username or password" });
     }
 
-    res.json({ message: "Login successful", username: rows[0].username });
+    // Password is correct -> create the token (the "ticket")
+    const token = jwt.sign(
+      { id: user.id, username: user.username, role: user.role }, // payload
+      process.env.JWT_SECRET_KEY,                                // secret
+      { expiresIn: process.env.JWT_EXPIRES_IN || "1h" }          // options
+    );
+
+    res.json({ message: "Login successful", token });
   } catch (error) {
-    res.status(500).json({ error: error.message });
+    console.error(error);
+    res.status(500).json({ message: "Server error" });
   }
 });
 
 module.exports = router;
 ```
 
-### `routes/users.js`
-```js
+Why these choices:
+
+- **Don't take `role` from the request body.** If you did, anyone could register as `"role": "admin"`.
+- **Don't return `error.message` to the client in production.** It can leak table names or SQL details. Log it on the server instead.
+- **Same error for wrong username and wrong password.** Otherwise attackers can discover which usernames exist.
+
+---
+
+### `middleware/verifyToken.js` (authentication)
+
+```javascript
+const jwt = require("jsonwebtoken");
+
+module.exports = (req, res, next) => {
+  // Client sends:  Authorization: Bearer <token>
+  const authHeader = req.header("Authorization");
+
+  if (!authHeader || !authHeader.startsWith("Bearer ")) {
+    return res.status(401).json({ message: "No token provided" });
+  }
+
+  const token = authHeader.split(" ")[1]; // remove the word "Bearer"
+
+  try {
+    // Throws if the token is fake, tampered with, or expired
+    const decoded = jwt.verify(token, process.env.JWT_SECRET_KEY);
+    req.user = decoded; // { id, username, role, iat, exp } is now available in the route
+    next();             // let the request continue
+  } catch (error) {
+    res.status(401).json({ message: "Invalid or expired token" });
+  }
+};
+```
+
+- `req.user` is how every later function knows who is calling.
+- `iat` = issued at, `exp` = expiry (both are Unix timestamps added automatically).
+
+---
+
+### `middleware/checkRole.js` (authorization)
+
+```javascript
+// Usage: checkRole("admin")  or  checkRole("admin", "manager")
+module.exports = (...allowedRoles) => {
+  return (req, res, next) => {
+    // req.user was filled by verifyToken, so verifyToken MUST run first
+    if (!req.user || !allowedRoles.includes(req.user.role)) {
+      return res.status(403).json({ message: "Access denied" });
+    }
+    next();
+  };
+};
+```
+
+- `...allowedRoles` (rest parameter) collects all arguments into an array.
+- It returns a function because Express needs `(req, res, next)`, and we want to pass roles in when we set up the route. That pattern is called a **middleware factory**.
+
+---
+
+### `routes/users.js` (protected routes)
+
+```javascript
 const express = require("express");
 const router = express.Router();
 const db = require("../db");
+const checkRole = require("../middleware/checkRole");
 
-// GET /users  (never select password_hash)
-router.get("/", async (req, res) => {
+// verifyToken already ran in index.js for everything under /users
+
+// GET /users/me   -> any logged-in user
+router.get("/me", async (req, res) => {
   try {
-    const [rows] = await db.query("SELECT id, username, created_at FROM users");
+    const [rows] = await db.query(
+      "SELECT id, username, role, created_at FROM users WHERE id = ?",
+      [req.user.id]
+    );
+    if (rows.length === 0) return res.status(404).json({ message: "User not found" });
+    res.json(rows[0]);
+  } catch (error) {
+    console.error(error);
+    res.status(500).json({ message: "Server error" });
+  }
+});
+
+// GET /users   -> admin only
+router.get("/", checkRole("admin"), async (req, res) => {
+  try {
+    // never select password_hash
+    const [rows] = await db.query("SELECT id, username, role, created_at FROM users");
     res.json(rows);
   } catch (error) {
-    res.status(500).json({ error: error.message });
+    console.error(error);
+    res.status(500).json({ message: "Server error" });
+  }
+});
+
+// DELETE /users/:id   -> admin only
+router.delete("/:id", checkRole("admin"), async (req, res) => {
+  try {
+    const [result] = await db.query("DELETE FROM users WHERE id = ?", [req.params.id]);
+    if (result.affectedRows === 0) {
+      return res.status(404).json({ message: "User not found" });
+    }
+    res.json({ message: "User deleted" });
+  } catch (error) {
+    console.error(error);
+    res.status(500).json({ message: "Server error" });
   }
 });
 
 module.exports = router;
 ```
 
-### Every route file has the same 3 parts
+How to read the route line:
 
-```js
-const express = require("express");        // PART 1: the top (imports)
-const router = express.Router();
-const db = require("../db");
-
-router.get("/", async (req, res) => {      // PART 2: your routes
-  // code here
-});
-
-module.exports = router;                   // PART 3: the LAST line (never forget)
+```javascript
+router.get("/", checkRole("admin"), handler);
+//          ^path   ^middleware       ^final function
 ```
 
-### What every piece means
-
-| Code | Meaning |
-|---|---|
-| `require("x")` | load a library or file |
-| `module.exports = x` | share `x` so other files can `require` it |
-| `express.Router()` | a mini app that holds a group of routes |
-| `app.use("/auth", router)` | send every URL that starts with `/auth` to that router |
-| `app.use(express.json())` | read JSON sent by the client and put it in `req.body` |
-| `req` | the **request**: what the client sent (`req.body`, `req.params`) |
-| `res` | the **response**: what you send back (`res.json(...)`, `res.status(...)`) |
-| `async` / `await` | wait for slow work (database, bcrypt). `await` only works inside an `async` function |
-| `try { } catch (error) { }` | if anything inside `try` fails, run the `catch` instead of crashing |
-| `db.query("SQL", [values])` | run SQL. The `?` are replaced safely by the values in the array |
-| `?` placeholder | blocks **SQL injection** (an attack where someone types SQL into a form). Always use it |
-| `const [rows] = await db.query(...)` | `query` returns two things; `[rows]` keeps only the first (the data) |
-| `rows.length === 0` | no row was found |
-| `rows[0]` | the first row found |
-| `bcrypt.hash(password, saltRounds)` | turns the password into a hash (used on register) |
-| `bcrypt.compare(typed, hash)` | returns `true` or `false` (used on login) |
-| `saltRounds = 10` | how much work bcrypt does: 2^10 = 1024 rounds (about 50-100 ms), **not seconds** |
-| `error.code === "ER_DUP_ENTRY"` | MySQL says a `UNIQUE` value already exists |
-| `return res.status(...)` | `return` stops the function so no second response is sent |
-
-### Why one message for "wrong username" and "wrong password"?
-
-If the messages were different, a hacker could learn which usernames exist. One message gives away nothing.
-
-### How bcrypt works (short)
-
-```
-$2b$10$D6OTGQuoQThy10a.Rm1H5u l.1Jpv07MmLBktzY5p0mmpnnsZmJ4rW
- |  |  |_________________|    |_____________________________|
- |  |      the SALT                  the scrambled password
- |  '-- salt rounds (10)
- '----- bcrypt version
-```
-- A hash **cannot be turned back** into the password.
-- The **salt** is random. Two users with the same password get **different** hashes.
-- The salt is created once at register and **stored inside the hash**. `bcrypt.compare` reads it from there, so you need no extra column.
+Express runs them **left to right**. If a middleware does not call `next()`, the chain stops.
 
 ---
 
-## 7. Test it
+## 9. API endpoints
 
-In Thunder Client, check 3 things every time: the **method**, the **full URL**, the **Body (JSON)**.
-The URL is `http://localhost:3000` **plus the path**.
-
-| # | Method | URL | Body | Expected |
+| Method | URL | Auth needed | Role | Description |
 |---|---|---|---|---|
-| 1 | POST | `/auth/register` | `{ "username": "rita", "password": "123456" }` | 201, `Account created` |
-| 2 | POST | `/auth/register` | `{ "username": "sara", "password": "123456" }` | 201, `Account created` |
-| 3 | | Workbench: `SELECT * FROM users;` | | 2 hashes starting with `$2b$10$`, **different** from each other |
-| 4 | POST | `/auth/login` | `{ "username": "rita", "password": "123456" }` | `Login successful` |
-| 5 | POST | `/auth/login` | `{ "username": "rita", "password": "wrong" }` | 401 |
-| 6 | POST | `/auth/login` | `{ "username": "nobody", "password": "123456" }` | 401, **same message** as test 5 |
-| 7 | GET | `/users` | none | list of users, **no** `password_hash` |
-| Bonus | POST | `/auth/register` | `rita` again | 409, `Username already exists` |
-
-### Status codes
-
-| Code | Meaning |
-|---|---|
-| 200 OK | success |
-| 201 Created | something new was created |
-| 400 Bad Request | the client forgot data |
-| 401 Unauthorized | wrong login details |
-| 404 Not Found | no route with that URL |
-| 409 Conflict | duplicate value |
-| 500 Internal Server Error | something failed in the server or database |
+| POST | `/auth/register` | No | none | Create account (role = `user`) |
+| POST | `/auth/login` | No | none | Returns a JWT |
+| GET | `/users/me` | Yes | any | Current user's profile |
+| GET | `/users` | Yes | `admin` | List all users |
+| DELETE | `/users/:id` | Yes | `admin` | Delete a user |
 
 ---
 
-## 8. Commands and what they mean
+## 10. Testing with Thunder Client / Postman
 
-Run them in the VS Code terminal (PowerShell), inside the project folder.
+**1. Register**
 
-| Command | Meaning |
-|---|---|
-| `npm init -y` | create `package.json` (`-y` = answer yes to every question) |
-| `npm install express mysql2 dotenv bcrypt` | download the libraries into `node_modules` and list them in `package.json` |
-| `node index.js` | start the server. Keep the terminal open. `Ctrl + C` stops it |
-| `Get-Content routes\auth.js` | print a file |
-| `Get-Content routes\auth.js \| Select-Object -Last 3` | print only the last 3 lines (`\|` sends output to the next command; **the number is required**) |
-| `Select-String "INSERT" routes\auth.js` | search for a word inside a file |
-| `Get-ChildItem routes` | list the files in `routes` |
-| `netstat -ano \| findstr :3000` | show who uses port 3000 (`-a` all, `-n` numbers, `-o` owner PID) |
-| `taskkill /PID 15164 /F` | stop a program (use **your** PID, the last number on the `LISTENING` line; `/F` = force) |
-
-### Optional: restart automatically on every save
-
-```bash
-npm install --save-dev nodemon
-npx nodemon index.js
 ```
-`nodemon` (node monitor) restarts the server each time you save a file, so you never test old code by mistake.
+POST http://localhost:3000/auth/register
+Headers: Content-Type: application/json
+Body (JSON):
+{
+  "username": "rita",
+  "password": "StrongPass123!"
+}
+```
 
-### Abbreviations
+Expected: `201 {"message":"Account created"}`
 
-| Short | Full | Meaning |
+**2. Login**
+
+```
+POST http://localhost:3000/auth/login
+Body (JSON): { "username": "rita", "password": "StrongPass123!" }
+```
+
+Expected: `200 { "message": "Login successful", "token": "eyJhbGciOi..." }`. Copy the token.
+
+**3. Call a protected route**
+
+```
+GET http://localhost:3000/users/me
+Headers: Authorization: Bearer eyJhbGciOi...
+```
+
+(Thunder Client also has **Auth tab -> Bearer** where you paste only the token.)
+
+**4. Test authorization**
+
+- With a `user` token, call `GET /users` -> `403 Access denied`.
+- In the DB: `UPDATE users SET role='admin' WHERE username='rita';`
+- **Log in again** (the old token still says `user`) and call `GET /users` -> `200`.
+
+**Test checklist**
+
+- [ ] Register works
+- [ ] Duplicate username gives 409
+- [ ] DB shows a hash, not the password
+- [ ] Wrong password gives 401
+- [ ] No token gives 401
+- [ ] Fake/edited token gives 401
+- [ ] Normal user on admin route gives 403
+- [ ] Admin on admin route gives 200
+
+---
+
+## 11. Request lifecycle
+
+For `GET /users` with an admin token:
+
+```
+Request
+  -> express.json()              parses the body
+  -> verifyToken                 reads header, jwt.verify, sets req.user, next()
+  -> checkRole("admin")          req.user.role === "admin"? yes -> next()
+  -> route handler               db.query(...)  -> res.json(rows)
+Response 200
+```
+
+If any step fails it responds immediately and the rest never runs.
+
+---
+
+## 12. HTTP status codes cheat sheet
+
+| Code | Meaning | When I use it |
 |---|---|---|
-| API | Application Programming Interface | URLs your app offers to other programs |
-| REST | Representational State Transfer | a common API style using URLs + HTTP methods |
-| CRUD | Create, Read, Update, Delete | the 4 basic data actions |
-| HTTP | HyperText Transfer Protocol | how clients and servers talk |
-| URL | Uniform Resource Locator | the address |
-| JSON | JavaScript Object Notation | text format for data: `{ "name": "Rita" }` |
-| npm | Node Package Manager | installs libraries |
-| env | environment | settings that depend on the machine |
-| SQL | Structured Query Language | the language of the database |
-| PK / FK | Primary / Foreign Key | unique id of a row / a link to another table |
-| req / res | request / response | what comes in / what goes out |
-| PID | Process ID | the number Windows gives to a running program |
-| JWT | JSON Web Token | a ticket given after login (next step) |
+| 200 | OK | Successful GET / login |
+| 201 | Created | Successful register |
+| 400 | Bad Request | Missing or invalid input |
+| 401 | Unauthorized | **Not authenticated**: no/invalid/expired token, wrong credentials |
+| 403 | Forbidden | **Authenticated but not allowed**: wrong role |
+| 404 | Not Found | Record doesn't exist |
+| 409 | Conflict | Duplicate username |
+| 500 | Server Error | Unexpected crash |
+
+Easy memory trick: **401 = "who are you?"**, **403 = "I know who you are, but no."**
 
 ---
 
-## 9. Errors we faced and the fixes
+## 13. Common errors and fixes
 
-**How to read any error:** read the first line, find the **file and line number**, open that line, and look for the key words in the table.
-
-### Key words
-
-| The message contains | Usually means |
-|---|---|
-| `handler must be a function` | a route file has no `module.exports = router;` |
-| `Cannot POST /something` | no route with that method + URL (wrong URL? old server?) |
-| `x is not defined` | the variable or import is missing (`db`, `bcrypt`...) |
-| `Cannot find module` | wrong file path, or run `npm install` |
-| `doesn't have a default value` | the INSERT did not send a required column (or old code is running) |
-| `Unknown column` / `doesn't exist` | wrong column or table name |
-| `Access denied for user` | wrong `DB_USER` or `DB_PASSWORD` in `.env` |
-| `Duplicate entry` | a `UNIQUE` value already exists |
-| `foreign key constraint fails` | the id you reference does not exist in the other table |
-| `EADDRINUSE` | the port is already used by another program |
-| `Connection refused` | the server is not running |
-
-### Error by error
-
-**1. `TypeError: argument handler must be a function` (at `index.js:7`)**
-`routes/users.js` ended with `});` and had no `module.exports = router;`. Without it the file exports an empty object and `app.use` rejects it.
-Fix: add `module.exports = router;` as the **last line** and save.
-How we found it: `Get-Content routes\users.js | Select-Object -Last 3` showed the wrong last line.
-
-**2. `Cannot POST /`**
-The Thunder Client URL was `http://localhost:3000` with no path. Fix: `http://localhost:3000/auth/register`.
-
-**3. `Missing an argument for parameter 'Last'`**
-`Select-Object -Last` needs a number: `-Last 3`.
-
-**4. `db is not defined`**
-The route file used `db.query(...)` but never ran `const db = require("../db");`. Fix: add the import at the top.
-
-**5. A route file created its own `app`**
-`users.js` had `const app = express()` and `app.use(express.json())`. Only `index.js` does that. Route files use `router`.
-
-**6. Code copied from another project used the wrong table and columns**
-The ERP code used `system_account`, `id` and `employee_id`. This project uses the table `users` with `username`. After copying code, always change the table names, column names and messages.
-
-**7. `app.use("/customer", require("./routes/users"))`**
-The URL name did not match the file. It must be `app.use("/users", require("./routes/users"))`.
-
-**8. `Field 'username' doesn't have a default value` (500)**
-The INSERT that ran did not send `username`, so the server was running **old code**. Two causes:
-- the new code was not saved (a white dot on the tab means unsaved), or
-- the server was not restarted after the change (Node loads files **once** at start).
-
-Fix:
-1. Check the file: `Select-String "INSERT" routes\auth.js` must print `INSERT INTO users (username, password_hash) VALUES (?, ?)`.
-2. Stop every old server on the port: `netstat -ano | findstr :3000`, then `taskkill /PID <your pid> /F`.
-3. Start again: `node index.js`.
-4. To prove which code runs, add `console.log("REGISTER called with:", req.body);` as the first line inside the register `try {`. The terminal must print it when you send the request. If it prints nothing, another server answers.
-
-> Rule: **save (Ctrl + S) and restart the server after every change.**
+| Error | Cause | Fix |
+|---|---|---|
+| `Cannot find module './routes/users'` | File name doesn't match `require` | Rename file or fix the path (case-sensitive on some systems) |
+| `req.body` is `undefined` | `express.json()` missing or placed after routes | Add `app.use(express.json())` before routes |
+| `secretOrPrivateKey must have a value` | `.env` not loaded or key name wrong | Add `require("dotenv").config()` first; check `JWT_SECRET_KEY` spelling |
+| `Access denied for user 'root'@'localhost'` | Wrong DB credentials | Check `DB_USER` / `DB_PASSWORD` in `.env` |
+| `Unknown column 'role'` | Table has no `role` column | `ALTER TABLE users ADD role ENUM('user','admin') NOT NULL DEFAULT 'user';` |
+| `ER_DUP_ENTRY` | Username already exists | Handled -> 409 |
+| `data and hash arguments required` | `password` or `password_hash` is undefined | Check body fields and column name |
+| `jwt malformed` | Token missing or not in `Bearer <token>` format | Check the header |
+| `jwt expired` | Token older than `expiresIn` | Log in again |
+| Role change not working | Old token has old role | Log in again to get a new token |
+| `bcrypt` fails to install on Windows | Native build issue | Use Node LTS; or use `bcryptjs` (same API) |
+| Server doesn't see new `.env` values | Server not restarted | Restart it |
 
 ---
 
-## 10. Push to GitHub
+## 14. Security checklist
 
-For a **new** repo (create an empty repository on github.com first, with no README):
+- [ ] `.env` is in `.gitignore` (and was **never** committed. If it was, change every secret in it)
+- [ ] `.env.example` has only fake values
+- [ ] `JWT_SECRET_KEY` is long and random (not a word, not from a tutorial)
+- [ ] Passwords are hashed with bcrypt (cost 10-12)
+- [ ] Parameterized queries (`?`) everywhere
+- [ ] `password_hash` is never returned in any response
+- [ ] `role` is never accepted from public input
+- [ ] Same error message for wrong username / wrong password
+- [ ] Tokens expire (`expiresIn`)
+- [ ] 500 errors don't leak `error.message` to the client
+- [ ] Minimum password length enforced
+- [ ] Use HTTPS in production
+- [ ] Don't use the root MySQL user in production; create a dedicated DB user with limited permissions
 
-```bash
-git init
-```
-Create `.gitignore` **now**, before the first `git add`, with `node_modules` and `.env` inside. If you add first, `node_modules` gets committed and `.gitignore` can no longer fix it for those files.
-
-```bash
-git add .
-git status
-```
-Check the list: there must be **no** `.env` and **no** `node_modules/...` lines.
-
-```bash
-git commit -m "feat: users API with bcrypt register and login"
-git branch -M main
-git remote add origin https://github.com/YOUR_USERNAME/YOUR_REPO.git
-git push -u origin main
-```
-
-| Command | Meaning |
-|---|---|
-| `git init` | start git in this folder |
-| `git add .` | prepare all changes (`.` = everything here) |
-| `git status` | show what changed |
-| `git commit -m "msg"` | save a snapshot with a message |
-| `git branch -M main` | name the branch `main` |
-| `git remote add origin URL` | connect the folder to the GitHub repo |
-| `git push -u origin main` | upload (`-u` remembers it for next time) |
-
-If git tracks a file you want to ignore: `git rm --cached .env` (or `git rm -r --cached node_modules`), then commit. If a secret was ever pushed, change it (rotate it), because deleting the file does not remove it from the history.
-
-If `git push` says `rejected`, GitHub has commits you do not have: run `git pull --rebase origin main`, then push again. Never use `--force` unless you are sure.
+> **If a secret was ever pasted in a chat, screenshot, or public repo, treat it as leaked and replace it.**
 
 ---
 
-## 11. Template for your next project
+## 15. Recipe: build a NEW task with this pattern
 
+Follow these steps in order for any new auth task:
+
+1. **Understand the rules.** Who can do what? Example: "users read their own data, admins manage everyone."
+2. **Design the table.** Add whatever the task needs (`email`, `role`, `is_active`...). Always: `id`, unique login field, `password_hash`.
+3. **Set up the project.** `npm init -y`, install the libraries from section 3, create the structure from section 4.
+4. **Create `.env` + `.gitignore`** and load `dotenv` first.
+5. **Write `db.js`.**
+6. **Write `/register`:** validate -> `bcrypt.hash` -> `INSERT` -> handle `ER_DUP_ENTRY`.
+7. **Write `/login`:** `SELECT` by username -> `bcrypt.compare` -> `jwt.sign` -> return token.
+8. **Write `verifyToken`:** header -> split -> `jwt.verify` -> `req.user`.
+9. **Write `checkRole(...roles)`.**
+10. **Protect routes:** `app.use("/x", verifyToken, router)` and `router.get("/", checkRole("admin"), ...)`.
+11. **Test every row of the checklist in section 10.**
+12. **Write the README and push to GitHub** (without `.env`).
+
+### Patterns to copy
+
+**Protect one route:**
+```javascript
+app.get("/profile", verifyToken, (req, res) => res.json(req.user));
 ```
-1.  Create the folder, open it in VS Code, open the terminal inside it
-2.  npm init -y
-3.  npm install express mysql2 dotenv bcrypt
-4.  Create .gitignore  (node_modules, .env)
-5.  Create .env and .env.example  (DB_HOST, DB_USER, DB_PASSWORD, DB_NAME)
-6.  Create the table in MySQL Workbench
-7.  Create db.js
-8.  Create routes/<name>.js  (imports, routes, module.exports = router;)
-9.  Create index.js  (express.json(), app.use("/<name>", require(...)), app.listen)
-10. node index.js
-11. Test every route in Thunder Client (method, full URL, JSON body)
-12. git init / add / commit / push
+
+**Protect a whole group:**
+```javascript
+app.use("/admin", verifyToken, checkRole("admin"), require("./routes/admin"));
 ```
 
-What to change for a new project:
+**Allow several roles:**
+```javascript
+router.post("/", checkRole("admin", "manager"), handler);
+```
 
-| Change | Where |
-|---|---|
-| database name | `.env` -> `DB_NAME` |
-| table and column names | the SQL inside the route files |
-| route names | `app.use("/name", ...)` in `index.js` and the file names in `routes/` |
-| port | `app.listen(3000, ...)` |
+**Owner-or-admin rule (a user can edit only their own record):**
+```javascript
+router.put("/:id", (req, res) => {
+  const isOwner = req.user.id === Number(req.params.id);
+  const isAdmin = req.user.role === "admin";
+  if (!isOwner && !isAdmin) return res.status(403).json({ message: "Access denied" });
+  // ...update
+});
+```
+
+**Change password (requires the old one):**
+```javascript
+const [rows] = await db.query("SELECT password_hash FROM users WHERE id = ?", [req.user.id]);
+const ok = await bcrypt.compare(oldPassword, rows[0].password_hash);
+if (!ok) return res.status(401).json({ message: "Old password is wrong" });
+const newHash = await bcrypt.hash(newPassword, saltRounds);
+await db.query("UPDATE users SET password_hash = ? WHERE id = ?", [newHash, req.user.id]);
+```
 
 ---
 
-## 12. Test yourself
+## 16. Next steps
 
-1. Why are `rita`'s and `sara`'s hashes different when the password is the same?
-2. Where does `bcrypt.compare` get the salt from?
-3. Why do tests 5 and 6 return the same message?
-4. Which line makes hashing slower, and what happens to login time if you raise it?
-5. What happens if a route file has no `module.exports = router;`?
-6. What is the full URL when `index.js` has `app.use("/users", ...)` and the file has `router.get("/")`?
-7. Why do we use `?` in SQL instead of putting the value inside the text?
-8. Why must you restart the server after changing the code?
-9. Why does `.gitignore` have to exist before the first `git add`?
+Ideas to level up this project:
 
-**Practice:** add `routes/products.js` with `GET /products` and `POST /products` (table `products` with `name` and `price`), plug it into `index.js`, and test it. If it works without help, you understood the structure.
+- **Input validation** with `express-validator` or `zod`
+- **Security headers** with `helmet`, and `cors` if a frontend calls the API
+- **Rate limiting** with `express-rate-limit` on `/auth/login` (stops brute-force attacks)
+- **Refresh tokens** (short-lived access token + long-lived refresh token)
+- **HttpOnly cookies** instead of sending tokens in headers (safer against XSS in browsers)
+- **Logout / token blacklist** (JWTs can't be "deleted", so keep a blacklist or use short expiry)
+- **Email verification and password reset**
+- **A `roles` table** for more complex permissions instead of one ENUM column
+- **Tests** with Jest + Supertest
+- **Docker** for MySQL + the app
 
 ---
 
-## Next steps
+## Quick copy-paste cheat sheet
 
-1. **JWT**: return a token on login and check it on every protected route.
-2. **Middleware**: one function that checks the token before the route runs.
-3. **Roles**: allow some routes only for `admin` or `manager`.
-4. **Validation**: check the length and format of `username` and `password`.
+```javascript
+// hash
+const hash = await bcrypt.hash(password, 10);
+
+// compare
+const ok = await bcrypt.compare(password, hash);
+
+// sign
+const token = jwt.sign({ id, username, role }, process.env.JWT_SECRET_KEY, { expiresIn: "1h" });
+
+// verify
+const decoded = jwt.verify(token, process.env.JWT_SECRET_KEY);
+
+// header format
+// Authorization: Bearer <token>
+
+// protect + authorize
+router.get("/", verifyToken, checkRole("admin"), handler);
+```
+
+---
+
+## License
+
+MIT. Use it, change it, learn from it.
